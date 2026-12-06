@@ -1,0 +1,18 @@
+[package]
+name = "axvora-i18n"
+version.workspace = true
+repository = "https://github.com/axvora-rs/enterprise"
+documentation = "https://docs.rs/axvora-i18n"
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+description = "Locale negotiation, message catalogs, and pluralization for AXVORA."
+
+[dependencies]
+jiff.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
