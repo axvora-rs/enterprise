@@ -111,6 +111,7 @@ dependencies = [
 [[package]]
 name = "axvora-tenancy"
 version = "0.1.0"
+source = "git+https://github.com/axvora-rs/identity?branch=main#5c1ed6d86ffbd2a3c55c978a30ca30063eff0f25"
 dependencies = [
  "serde",
  "serde_json",
@@ -2073,4 +2074,8 @@ version = "0.1.0"
 
 [[patch.unused]]
 name = "axvora-storage"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "axvora-tenancy"
 version = "0.1.0"
