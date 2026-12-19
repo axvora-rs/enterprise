@@ -1,0 +1,26 @@
+[package]
+name = "axvora-transfer"
+version.workspace = true
+repository = "https://github.com/axvora-rs/enterprise"
+documentation = "https://docs.rs/axvora-transfer"
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+description = "Streaming CSV import and export contracts for AXVORA."
+
+[dependencies]
+calamine = { workspace = true, optional = true }
+csv.workspace = true
+quick-xml.workspace = true
+rust_xlsxwriter = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[features]
+default = []
+xlsx = ["dep:calamine", "dep:rust_xlsxwriter"]
+
+[lints]
+workspace = true
