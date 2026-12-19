@@ -1,0 +1,22 @@
+[package]
+name = "axvora-calendar"
+version.workspace = true
+repository = "https://github.com/axvora-rs/enterprise"
+documentation = "https://docs.rs/axvora-calendar"
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+description = "Calendar events, recurrence, and availability for AXVORA."
+
+[dependencies]
+jiff.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["tzdb"]
+tzdb = ["jiff/tzdb-bundle-always"]

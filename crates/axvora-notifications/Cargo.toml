@@ -1,0 +1,28 @@
+[package]
+name = "axvora-notifications"
+version.workspace = true
+repository = "https://github.com/axvora-rs/enterprise"
+documentation = "https://docs.rs/axvora-notifications"
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+description = "Notification rendering, routing, and delivery contracts for AXVORA."
+
+[dependencies]
+async-trait.workspace = true
+jiff.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+uuid.workspace = true
+
+[features]
+default = []
+smtp = ["dep:tokio"]
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

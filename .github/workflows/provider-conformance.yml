@@ -1,0 +1,84 @@
+name: Provider conformance
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres@sha256:74da1b01945a2d0fa0970e7fdcb172e5b8efc45f87d0ead19be6f95f0c0e663d
+        ports:
+          - '127.0.0.1::5432'
+        env:
+          POSTGRES_USER: axvora
+          POSTGRES_PASSWORD: axvora_ci_only
+          POSTGRES_DB: axvora
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U axvora -d axvora"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
+        ports:
+          - '127.0.0.1::3306'
+        env:
+          MYSQL_ROOT_PASSWORD: axvora_ci_root_only
+          MYSQL_USER: axvora
+          MYSQL_PASSWORD: axvora_ci_only
+          MYSQL_DATABASE: axvora
+        options: >-
+          --health-cmd "mysqladmin ping -h127.0.0.1 --silent"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+      mailpit:
+        image: axllent/mailpit@sha256:f7f7c31de4de59540ad6515a0ca057a77525bca2069b6e747d873ca66c10fe08
+        ports:
+          - '127.0.0.1::1025'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install MSRV
+        run: rustup toolchain install 1.94.0 --profile minimal
+      - name: Run disposable provider tests
+        shell: bash
+        env:
+          PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+          MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
+          SMTP_PORT: ${{ job.services.mailpit.ports['1025'] }}
+        run: |
+          set -euo pipefail
+          [[ "$PG_PORT" =~ ^[0-9]+$ && "$MYSQL_PORT" =~ ^[0-9]+$ && "$SMTP_PORT" =~ ^[0-9]+$ ]]
+          run_test() {
+            local expected=$1 log
+            shift
+            log=$(mktemp)
+            if ! cargo +1.94.0 test --locked "$@" -- --ignored --exact --test-threads=1 "$expected" >"$log" 2>&1; then
+              cat "$log"
+              rm "$log"
+              return 1
+            fi
+            cat "$log"
+            if ! grep -Fxq "test $expected ... ok" "$log" || ! grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"; then
+              echo "Expected exactly one passing $expected test" >&2
+              rm "$log"
+              return 1
+            fi
+            rm "$log"
+          }
+          export AXVORA_TEST_POSTGRES_URL="postgres://axvora:axvora_ci_only@127.0.0.1:${PG_PORT}/axvora"
+          export AXVORA_TEST_MYSQL_URL="mysql://axvora:axvora_ci_only@127.0.0.1:${MYSQL_PORT}/axvora"
+          export AXVORA_TEST_SMTP_PORT="$SMTP_PORT"
+          for provider in postgres mysql; do
+            run_test "$provider::audit_concurrency_isolation_and_tampering" -p axvora-audit --features "$provider" --test live_providers
+          done
+          run_test smtp_transport_delivers_to_local_sink -p axvora-notifications --features smtp --test smtp_live

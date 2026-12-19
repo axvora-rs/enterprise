@@ -1,0 +1,18 @@
+[package]
+name = "axvora-workflow"
+version.workspace = true
+repository = "https://github.com/axvora-rs/enterprise"
+documentation = "https://docs.rs/axvora-workflow"
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+description = "Deterministic workflow state machines for AXVORA."
+
+[dependencies]
+jiff.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
