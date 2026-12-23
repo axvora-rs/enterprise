@@ -17,21 +17,28 @@
 
 Optional audit, calendar, documents, feature flags, localization, notifications, data transfer, and workflow capabilities for AXVORA. Each crate keeps its optional features explicit.
 
-## Install (0.0.1 line)
+## Install (pin 0.2.1 explicitly)
 
 ```toml
 [dependencies]
-axvora-audit = "0.0.1"          # features: sqlite, postgres, mysql
-axvora-calendar = "0.0.1"       # feature: tzdb (default)
-axvora-documents = "0.0.1"
-axvora-flags = "0.0.1"
-axvora-i18n = "0.0.1"
-axvora-notifications = "0.0.1"  # feature: smtp
-axvora-transfer = "0.0.1"       # feature: xlsx
-axvora-workflow = "0.0.1"
+axvora-audit = "0.2.1"          # features: sqlite, postgres, mysql
+axvora-calendar = "0.2.1"       # feature: tzdb (default)
+axvora-documents = "0.2.1"
+axvora-flags = "0.2.1"
+axvora-i18n = "0.2.1"
+axvora-notifications = "0.2.1"  # features: smtp, mailgun
+axvora-transfer = "0.2.1"       # feature: xlsx
+axvora-workflow = "0.2.1"
 ```
 
-Requires Rust 1.94 or newer. Pre-1.0: APIs may change between minor releases. There is no GitHub release/tag yet — crates.io is the version record. (The local tree carries an unreleased `axvora-audit 0.0.1` ahead of the next authorized release; `0.0.1` above is the published requirement.)
+Requires Rust 1.94 or newer. Pre-1.0: APIs may change between minor releases.
+The authoritative ecosystem line is `0.2.1`; pin it explicitly — a bare
+`cargo add` resolves the historical `0.2.0` artifact, a premature release kept
+only for transparency. Until `0.2.1` is published (publication requires
+separate authorization), pin the Git revision. This checkout's history carries
+the local `v0.0.1` tag; see [CHANGELOG.md](CHANGELOG.md) and the
+[version policy](https://github.com/axvora-rs/axvora/blob/master/docs/version-policy.md)
+(branch `master`, unreleased).
 
 ## Local ecosystem build
 

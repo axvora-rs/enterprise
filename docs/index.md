@@ -81,4 +81,4 @@ and tests under `crates/` are authoritative for actual behavior (DA-K3).
 
 ## Release
 
-- [Version policy](version-policy.md) - declared release line and pinning guidance; ecosystem version sources are under reconciliation.
+- [Version policy](version-policy.md) - authoritative release line (`0.2.1`, maintainer decision 2026-12-23) and pinning guidance.
