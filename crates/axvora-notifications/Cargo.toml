@@ -12,6 +12,7 @@ description = "Notification rendering, routing, and delivery contracts for AXVOR
 [dependencies]
 async-trait.workspace = true
 jiff.workspace = true
+reqwest = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, optional = true }
@@ -19,6 +20,7 @@ uuid.workspace = true
 
 [features]
 default = []
+mailgun = ["dep:reqwest", "dep:tokio"]
 smtp = ["dep:tokio"]
 
 [dev-dependencies]
