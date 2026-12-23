@@ -1,6 +1,6 @@
 [package]
 name = "axvora-audit"
-version = "0.0.2"
+version = "0.2.1"
 repository = "https://github.com/axvora-rs/enterprise"
 documentation = "https://docs.rs/axvora-audit"
 edition.workspace = true
