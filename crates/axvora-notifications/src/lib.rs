@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+#[cfg(feature = "mailgun")]
+pub mod mailgun;
 #[cfg(feature = "smtp")]
 pub mod smtp;
 
@@ -452,7 +454,7 @@ pub enum NotificationError {
 
 impl NotificationError {
     /// Wraps a delivery failure, preserving its cause.
-    #[cfg(feature = "smtp")]
+    #[cfg(any(feature = "smtp", feature = "mailgun"))]
     pub(crate) fn delivery<E>(source: E, operation: &'static str) -> Self
     where
         E: std::error::Error + Send + Sync + 'static,
@@ -465,7 +467,7 @@ impl NotificationError {
 
     /// Delivery failure without a cause error (for example a locally
     /// detected protocol violation with bounded, locally generated text).
-    #[cfg(feature = "smtp")]
+    #[cfg(any(feature = "smtp", feature = "mailgun"))]
     pub(crate) fn delivery_message(operation: &'static str, message: String) -> Self {
         Self::delivery(
             std::io::Error::new(std::io::ErrorKind::InvalidData, message),
