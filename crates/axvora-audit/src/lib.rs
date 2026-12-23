@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+/// Tenant-bound collection policies, classification, minimization, and audit receipts.
+#[doc = include_str!("../docs/privacy.md")]
+pub mod privacy;
+
 /// Hash used before the first event in a chain.
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
