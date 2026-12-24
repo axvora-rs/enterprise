@@ -6,6 +6,19 @@ fn audit_protocol_version_is_public_and_current() {
 }
 
 #[test]
+fn audit_record_blank_tenant_clears_to_none() {
+    let blank =
+        AuditRecord::new("invoice.read", "invoice/1", AuditOutcome::Success).with_tenant("");
+    assert!(blank.tenant.is_none());
+    let whitespace =
+        AuditRecord::new("invoice.read", "invoice/1", AuditOutcome::Success).with_tenant("   ");
+    assert!(whitespace.tenant.is_none());
+    let scoped =
+        AuditRecord::new("invoice.read", "invoice/1", AuditOutcome::Success).with_tenant("acme");
+    assert_eq!(scoped.tenant.as_deref(), Some("acme"));
+}
+
+#[test]
 fn tenant_audit_chains_are_isolated_and_reject_mismatched_records() {
     let acme = axvora_tenancy::TenantId::new("acme").unwrap_or_else(|error| panic!("{error}"));
     let globex = axvora_tenancy::TenantId::new("globex").unwrap_or_else(|error| panic!("{error}"));

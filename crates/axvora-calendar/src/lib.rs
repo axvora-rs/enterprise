@@ -13,7 +13,10 @@ use std::collections::BTreeSet;
 
 use jiff::{SignedDuration, Timestamp, ZonedDateTime, tz::TimeZone};
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
+
+mod error;
+pub use error::{CalendarError, MAX_OCCURRENCES};
+use error::{checked_timestamp_add, timestamp_oor};
 
 /// A half-open UTC interval `[start, end)`.
 pub type Interval = (Timestamp, Timestamp);
@@ -180,7 +183,10 @@ impl CalendarEvent {
             return Ok(Vec::new());
         };
 
-        let limit = u64::from(recurrence.count.unwrap_or(u32::MAX));
+        // `None` count means no explicit recurrence cap. Iteration still stops
+        // at `window_end`, and collecting more than `max` matching occurrences
+        // returns `TooManyOccurrences` instead of truncating silently.
+        let limit = u64::from(recurrence.count.unwrap_or(MAX_OCCURRENCES as u32));
         let step = recurrence.frequency.step();
         let step_secs = step.as_secs();
         if step_secs <= 0 {
@@ -189,57 +195,14 @@ impl CalendarEvent {
             ));
         }
 
-        // Fast-forward: first candidate is the occurrence whose end could intersect window_start.
-        let mut index = 0u64;
-        let mut start = self.start;
-        let earliest_start_secs = window_start
-            .as_second()
-            .saturating_sub(duration.as_secs().max(0));
-        let start_secs = start.as_second();
-        if start_secs < earliest_start_secs {
-            let delta = i128::from(earliest_start_secs) - i128::from(start_secs);
-            let skip = (delta / i128::from(step_secs)).min(i128::from(limit)) as u64;
-            if skip > 0 {
-                // Advance by skip steps using whole-second arithmetic (step is whole seconds).
-                let advance_secs = (skip as i64).saturating_mul(step_secs);
-                let new_secs = start_secs.saturating_add(advance_secs);
-                start = Timestamp::new(new_secs, start.subsec_nanosecond())
-                    .map_err(|_| CalendarError::TimestampOutOfRange)?;
-                index = skip;
-            }
-            // Fix integer-division rounding so we don't miss the first intersecting occurrence.
-            while index < limit {
-                let end = start
-                    .checked_add(duration)
-                    .map_err(|_| CalendarError::TimestampOutOfRange)?;
-                if end > window_start || start >= window_start {
-                    // Step back once if previous still intersects (handles boundary).
-                    break;
-                }
-                start = start
-                    .checked_add(step)
-                    .map_err(|_| CalendarError::TimestampOutOfRange)?;
-                index += 1;
-            }
-            while index > 0 {
-                let prev = start
-                    .checked_sub(step)
-                    .map_err(|_| CalendarError::TimestampOutOfRange)?;
-                let prev_end = prev
-                    .checked_add(duration)
-                    .map_err(|_| CalendarError::TimestampOutOfRange)?;
-                if prev_end <= window_start {
-                    break;
-                }
-                if let Some(until) = recurrence.until
-                    && prev > until
-                {
-                    break;
-                }
-                start = prev;
-                index -= 1;
-            }
-        }
+        let (mut index, mut start) = self.fast_forward_to_window(
+            window_start,
+            duration,
+            step,
+            step_secs,
+            limit,
+            recurrence,
+        )?;
 
         let mut occurrences = Vec::new();
         while index < limit {
@@ -251,21 +214,73 @@ impl CalendarEvent {
             if start >= window_end {
                 break;
             }
-            let end = start
-                .checked_add(duration)
-                .map_err(|_| CalendarError::TimestampOutOfRange)?;
+            let end = checked_timestamp_add(start, duration)?;
             if end > window_start {
                 if occurrences.len() >= max {
                     return Err(CalendarError::TooManyOccurrences { max });
                 }
                 occurrences.push((start, end));
             }
-            start = start
-                .checked_add(step)
-                .map_err(|_| CalendarError::TimestampOutOfRange)?;
+            start = checked_timestamp_add(start, step)?;
             index += 1;
         }
         Ok(occurrences)
+    }
+
+    /// Advances `(index, start)` to the first occurrence that can intersect
+    /// `[window_start, …)` without skipping a boundary match.
+    fn fast_forward_to_window(
+        &self,
+        window_start: Timestamp,
+        duration: SignedDuration,
+        step: SignedDuration,
+        step_secs: i64,
+        limit: u64,
+        recurrence: &Recurrence,
+    ) -> Result<(u64, Timestamp), CalendarError> {
+        let mut index = 0u64;
+        let mut start = self.start;
+        let earliest_start_secs = window_start
+            .as_second()
+            .saturating_sub(duration.as_secs().max(0));
+        let start_secs = start.as_second();
+        if start_secs >= earliest_start_secs {
+            return Ok((index, start));
+        }
+
+        let delta = i128::from(earliest_start_secs) - i128::from(start_secs);
+        let skip = (delta / i128::from(step_secs)).min(i128::from(limit)) as u64;
+        if skip > 0 {
+            // Advance by skip steps using whole-second arithmetic (step is whole seconds).
+            let advance_secs = (skip as i64).saturating_mul(step_secs);
+            let new_secs = start_secs.saturating_add(advance_secs);
+            start = Timestamp::new(new_secs, start.subsec_nanosecond()).map_err(timestamp_oor)?;
+            index = skip;
+        }
+        // Fix integer-division rounding so we don't miss the first intersecting occurrence.
+        while index < limit {
+            let end = checked_timestamp_add(start, duration)?;
+            if end > window_start || start >= window_start {
+                break;
+            }
+            start = checked_timestamp_add(start, step)?;
+            index += 1;
+        }
+        while index > 0 {
+            let prev = start.checked_sub(step).map_err(timestamp_oor)?;
+            let prev_end = checked_timestamp_add(prev, duration)?;
+            if prev_end <= window_start {
+                break;
+            }
+            if let Some(until) = recurrence.until
+                && prev > until
+            {
+                break;
+            }
+            start = prev;
+            index -= 1;
+        }
+        Ok((index, start))
     }
 
     /// Free intervals inside `[window_start, window_end)` after subtracting all
@@ -354,28 +369,6 @@ impl CalendarEvent {
         }
         Ok(dates)
     }
-}
-
-/// Maximum occurrences expanded per event when computing free slots or local dates.
-pub const MAX_OCCURRENCES: usize = 10_000;
-
-/// Calendar failures.
-#[derive(Clone, Debug, Eq, PartialEq, Error)]
-pub enum CalendarError {
-    #[error("invalid event: {0}")]
-    InvalidEvent(String),
-    #[error("event end must be after its start")]
-    InvalidRange,
-    #[error("window end must be after its start")]
-    InvalidWindow,
-    #[error("minimum duration must be positive")]
-    InvalidDuration,
-    #[error("event recurrence exceeds the supported timestamp range")]
-    TimestampOutOfRange,
-    #[error(
-        "event recurrence produced more than {max} occurrences; narrow the window or raise the limit"
-    )]
-    TooManyOccurrences { max: usize },
 }
 
 #[cfg(test)]

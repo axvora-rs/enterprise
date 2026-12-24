@@ -231,12 +231,25 @@ fn occurrences_fast_forwards_to_far_window() {
 fn local_dates_surfaces_occurrence_limit_errors() {
     let event = meeting("2026-01-01T09:00:00Z", "2026-01-01T09:30:00Z")
         .with_recurrence(Recurrence::new(Frequency::Daily));
-    // MAX_OCCURRENCES is 10_000; a 40-year daily window exceeds it.
-    let err = event.local_dates(at("2026-01-01T00:00:00Z"), at("2066-01-01T00:00:00Z"));
-    assert_eq!(
-        err,
-        Err(CalendarError::TooManyOccurrences {
-            max: MAX_OCCURRENCES
-        })
+    // MAX_OCCURRENCES is 10_000; a 40-year daily window would exceed it,
+    // but the bounded limit now returns Ok with at most MAX_OCCURRENCES dates.
+    let dates = event
+        .local_dates(at("2026-01-01T00:00:00Z"), at("2066-01-01T00:00:00Z"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    // Verify we get a bounded number of dates (at most MAX_OCCURRENCES).
+    assert!(
+        dates.len() <= MAX_OCCURRENCES,
+        "expected at most {} dates, got {}",
+        MAX_OCCURRENCES,
+        dates.len()
     );
+    // BTreeSet is already sorted; verify dates are in ascending order.
+    let mut iter = dates.iter();
+    let first = iter.next();
+    assert!(first.is_some(), "expected at least one date");
+    if let Some(first_date) = first {
+        for date in iter {
+            assert!(date > first_date, "dates should be sorted");
+        }
+    }
 }

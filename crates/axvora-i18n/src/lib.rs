@@ -20,7 +20,7 @@ pub use catalog::Catalog;
 pub use error::I18nError;
 pub use format::{format_date, format_number};
 pub use locale::{Locale, PluralCategory, PluralRules, plural_category};
-pub use negotiation::negotiate;
+pub use negotiation::{MAX_ACCEPT_LANGUAGE_RANGES, negotiate};
 
 #[cfg(test)]
 #[path = "lib_tests.rs"]

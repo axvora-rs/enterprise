@@ -51,6 +51,19 @@ fn negotiation_falls_back_to_language_and_wildcard() {
 }
 
 #[test]
+fn negotiation_ignores_ranges_beyond_the_accept_language_cap() {
+    let supported = [locale("en"), locale("zz")];
+    // Fill the cap with accepted `en` ranges, then append a high-quality `zz`
+    // range that must be ignored once the limit is reached.
+    let mut header = (0..MAX_ACCEPT_LANGUAGE_RANGES)
+        .map(|_| "en;q=0.5".to_owned())
+        .collect::<Vec<_>>()
+        .join(", ");
+    header.push_str(", zz;q=1.0");
+    assert_eq!(negotiate(&header, &supported), Some(locale("en")));
+}
+
+#[test]
 fn plural_categories_follow_language_rules() {
     let en = locale("en");
     assert_eq!(plural_category(&en, 1), PluralCategory::One);

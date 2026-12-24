@@ -37,15 +37,23 @@ pub enum TargetingRule {
     Exists { attribute: String },
 }
 
+/// Maximum values accepted by one [`TargetingRule::In`] rule.
+pub const MAX_TARGETING_VALUES: usize = 1_000;
+
 impl TargetingRule {
     fn matches(&self, context: &FlagContext) -> bool {
         match self {
             Self::Equals { attribute, value } => {
                 context.get(attribute).is_some_and(|actual| actual == value)
             }
-            Self::In { attribute, values } => context
-                .get(attribute)
-                .is_some_and(|actual| values.iter().any(|value| value == actual)),
+            Self::In { attribute, values } => {
+                if values.len() > MAX_TARGETING_VALUES {
+                    return false;
+                }
+                context
+                    .get(attribute)
+                    .is_some_and(|actual| values.iter().any(|value| value == actual))
+            }
             Self::Exists { attribute } => context.contains_key(attribute),
         }
     }
@@ -104,6 +112,16 @@ impl FeatureFlag {
             && percent > 100
         {
             return Err(FlagError::RolloutOutOfRange(percent));
+        }
+        for rule in &self.rules {
+            if let TargetingRule::In { values, .. } = rule
+                && values.len() > MAX_TARGETING_VALUES
+            {
+                return Err(FlagError::TooManyTargetingValues {
+                    count: values.len(),
+                    max: MAX_TARGETING_VALUES,
+                });
+            }
         }
         Ok(())
     }
@@ -245,6 +263,8 @@ pub enum FlagError {
     EmptyKey,
     #[error("rollout percentage {0} is outside 0..=100")]
     RolloutOutOfRange(u8),
+    #[error("too many targeting values: {count} (max {max})")]
+    TooManyTargetingValues { count: usize, max: usize },
 }
 
 #[cfg(test)]

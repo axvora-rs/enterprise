@@ -112,6 +112,24 @@ fn invalid_definitions_are_rejected() {
         flags.insert(FeatureFlag::new("bad").rollout(101)),
         Err(FlagError::RolloutOutOfRange(101))
     );
+    let oversized: Vec<String> = (0..MAX_TARGETING_VALUES + 1)
+        .map(|index| format!("v{index}"))
+        .collect();
+    assert_eq!(
+        flags.insert(FeatureFlag::new("in-bound").rule(TargetingRule::In {
+            attribute: "region".to_owned(),
+            values: oversized.clone(),
+        })),
+        Err(FlagError::TooManyTargetingValues {
+            count: MAX_TARGETING_VALUES + 1,
+            max: MAX_TARGETING_VALUES,
+        })
+    );
+    let over_limit = TargetingRule::In {
+        attribute: "region".to_owned(),
+        values: oversized,
+    };
+    assert!(!over_limit.matches(&context(&[("region", "v0")])));
     assert!(flags.is_empty());
 }
 

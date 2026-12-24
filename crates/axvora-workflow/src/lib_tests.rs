@@ -150,3 +150,28 @@ fn history_entries_record_timestamps_and_definition_is_shared() {
     assert!(entry.at >= start);
     assert_eq!(instance.definition().name(), expected);
 }
+
+#[test]
+fn apply_rejects_history_growth_beyond_the_configured_limit() {
+    // Two-state ping-pong so the instance never reaches a terminal state.
+    let definition = WorkflowDefinition::builder("ping", "a")
+        .transition(Transition::new("to_b", "a", "b"))
+        .transition(Transition::new("to_a", "b", "a"))
+        .build()
+        .unwrap_or_else(|error| panic!("{error}"));
+    let mut instance = definition.start();
+    for index in 0..MAX_HISTORY_ENTRIES {
+        let event = if index % 2 == 0 { "to_b" } else { "to_a" };
+        instance
+            .apply(event)
+            .unwrap_or_else(|error| panic!("apply {index}: {error}"));
+    }
+    assert_eq!(instance.history().len(), MAX_HISTORY_ENTRIES);
+    assert_eq!(
+        instance.apply("to_b"),
+        Err(WorkflowError::HistoryLimit {
+            max: MAX_HISTORY_ENTRIES
+        })
+    );
+    assert_eq!(instance.history().len(), MAX_HISTORY_ENTRIES);
+}

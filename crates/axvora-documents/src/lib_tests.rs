@@ -123,3 +123,85 @@ fn resolved_values_are_escaped_in_headings() {
     assert!(html.contains("<h2>Hi &lt;script&gt;</h2>"));
     assert!(!html.contains("<script>"));
 }
+
+#[test]
+fn table_and_collection_bounds_fail_closed() {
+    let wide = Document::new("Wide").with_block(Block::table(
+        (0..MAX_TABLE_COLUMNS + 1)
+            .map(|index| format!("c{index}"))
+            .collect(),
+        vec![],
+    ));
+    assert_eq!(
+        wide.validate(),
+        Err(DocumentError::TooManyTableColumns {
+            count: MAX_TABLE_COLUMNS + 1,
+            max: MAX_TABLE_COLUMNS,
+        })
+    );
+    assert!(matches!(
+        wide.render(OutputFormat::PlainText),
+        Err(DocumentError::TooManyTableColumns { .. })
+    ));
+
+    let tall = Document::new("Tall").with_block(Block::table(
+        vec!["c".to_owned()],
+        (0..MAX_TABLE_ROWS + 1)
+            .map(|index| vec![format!("r{index}")])
+            .collect(),
+    ));
+    assert_eq!(
+        tall.validate(),
+        Err(DocumentError::TooManyTableRows {
+            count: MAX_TABLE_ROWS + 1,
+            max: MAX_TABLE_ROWS,
+        })
+    );
+
+    let huge_cell = Document::new("Cell").with_block(Block::table(
+        vec!["c".to_owned()],
+        vec![vec!["x".repeat(MAX_TABLE_CELL_BYTES + 1)]],
+    ));
+    assert_eq!(
+        huge_cell.validate(),
+        Err(DocumentError::TableCellTooLarge {
+            limit: MAX_TABLE_CELL_BYTES,
+        })
+    );
+
+    let mut many_blocks = Document::new("Blocks");
+    for _ in 0..MAX_DOCUMENT_BLOCKS + 1 {
+        many_blocks = many_blocks.with_block(Block::paragraph("x"));
+    }
+    assert_eq!(
+        many_blocks.validate(),
+        Err(DocumentError::TooManyBlocks {
+            count: MAX_DOCUMENT_BLOCKS + 1,
+            max: MAX_DOCUMENT_BLOCKS,
+        })
+    );
+
+    let mut many_values = Document::new("Values");
+    for index in 0..MAX_DOCUMENT_VALUES + 1 {
+        many_values = many_values.with_value(format!("v{index}"), "x");
+    }
+    assert_eq!(
+        many_values.validate(),
+        Err(DocumentError::TooManyValues {
+            count: MAX_DOCUMENT_VALUES + 1,
+            max: MAX_DOCUMENT_VALUES,
+        })
+    );
+
+    let pairs = (0..MAX_KEY_VALUE_PAIRS + 1)
+        .map(|index| (format!("k{index}"), "v".to_owned()))
+        .collect();
+    let many_pairs = Document::new("Pairs").with_block(Block::key_value(pairs));
+    assert_eq!(
+        many_pairs.validate(),
+        Err(DocumentError::TooManyKeyValuePairs {
+            count: MAX_KEY_VALUE_PAIRS + 1,
+            max: MAX_KEY_VALUE_PAIRS,
+        })
+    );
+}

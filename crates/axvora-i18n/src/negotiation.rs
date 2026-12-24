@@ -1,15 +1,26 @@
 use crate::Locale;
 
+/// Maximum `Accept-Language` ranges considered during negotiation.
+///
+/// Extra comma-separated ranges beyond this limit are ignored so a hostile
+/// header cannot force unbounded allocation while parsing preferences.
+pub const MAX_ACCEPT_LANGUAGE_RANGES: usize = 32;
+
 /// The best supported locale for an `Accept-Language` header.
 ///
 /// Ranges are ordered by descending quality and then by their position in the
 /// header. `*` matches the first supported locale. Returns `None` when nothing
+/// matches. At most [`MAX_ACCEPT_LANGUAGE_RANGES`] ranges are considered.
 pub fn negotiate(header: &str, supported: &[Locale]) -> Option<Locale> {
     if supported.is_empty() {
         return None;
     }
-    let mut ranges: Vec<(usize, f32, Option<Locale>)> = Vec::new();
+    let mut ranges: Vec<(usize, f32, Option<Locale>)> =
+        Vec::with_capacity(MAX_ACCEPT_LANGUAGE_RANGES);
     for (order, part) in header.split(',').enumerate() {
+        if ranges.len() >= MAX_ACCEPT_LANGUAGE_RANGES {
+            break;
+        }
         let part = part.trim();
         if part.is_empty() {
             continue;

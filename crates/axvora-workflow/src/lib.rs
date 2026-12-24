@@ -230,6 +230,13 @@ pub struct HistoryEntry {
     pub at: Timestamp,
 }
 
+/// Maximum transition history retained on a live workflow instance.
+///
+/// Long-lived instances that keep applying events without external archival
+/// would otherwise grow without bound. Callers that need durable audit trails
+/// should persist history outside the in-memory instance.
+pub const MAX_HISTORY_ENTRIES: usize = 10_000;
+
 /// A live instance of a workflow definition.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkflowInstance {
@@ -282,6 +289,11 @@ impl WorkflowInstance {
         if self.is_terminal() {
             return Err(WorkflowError::Terminal(self.current.clone()));
         }
+        if self.history.len() >= MAX_HISTORY_ENTRIES {
+            return Err(WorkflowError::HistoryLimit {
+                max: MAX_HISTORY_ENTRIES,
+            });
+        }
         let Some(target) = self.definition.target(&self.current, event) else {
             return Err(WorkflowError::InvalidTransition {
                 from: self.current.clone(),
@@ -309,6 +321,8 @@ pub enum WorkflowError {
     InvalidTransition { from: String, event: String },
     #[error("state `{0}` is terminal")]
     Terminal(String),
+    #[error("workflow history exceeded {max} entries; archive or reset the instance")]
+    HistoryLimit { max: usize },
 }
 
 /// Rejects blank labels and labels with leading or trailing whitespace, which

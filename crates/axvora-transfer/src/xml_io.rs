@@ -111,54 +111,26 @@ impl<R: BufRead> XmlImport<R> {
                     };
                 }
                 XmlEvent::Start(start) => {
-                    let name = start.name();
-                    match name.as_ref() {
-                        "rows" | "document" => {}
-                        "row" => {
-                            if in_row {
-                                self.finished = true;
-                                return Some(Err(TransferError::InvalidXml(
-                                    "nested <row> elements are not supported".to_owned(),
-                                )));
-                            }
-                            in_row = true;
-                            values.clear();
+                    if let Err(error) = handle_start(
+                        &start,
+                        &mut in_row,
+                        &mut values,
+                        &mut field,
+                        &mut field_value,
+                    ) {
+                        if matches!(
+                            error,
+                            TransferError::InvalidXml(ref message)
+                                if message.contains("nested <row>")
+                        ) {
+                            self.finished = true;
                         }
-                        "field" if in_row => {
-                            if field.is_some() {
-                                return Some(Err(TransferError::InvalidXml(
-                                    "nested <field> elements are not supported".to_owned(),
-                                )));
-                            }
-                            match field_name(&start) {
-                                Ok(name) => {
-                                    if values.contains_key(&name) {
-                                        return Some(Err(TransferError::DuplicateHeader(name)));
-                                    }
-                                    field = Some(name);
-                                    field_value.clear();
-                                }
-                                Err(error) => return Some(Err(error)),
-                            }
-                        }
-                        other => {
-                            return Some(Err(TransferError::InvalidXml(format!(
-                                "unexpected element `<{}>`",
-                                other
-                            ))));
-                        }
+                        return Some(Err(error));
                     }
                 }
                 XmlEvent::Empty(empty) => {
-                    if empty.name().as_ref() == "field" && in_row {
-                        match field_name(&empty) {
-                            Ok(name) => {
-                                if values.insert(name.clone(), String::new()).is_some() {
-                                    return Some(Err(TransferError::DuplicateHeader(name)));
-                                }
-                            }
-                            Err(error) => return Some(Err(error)),
-                        }
+                    if let Err(error) = handle_empty_field(&empty, in_row, &mut values) {
+                        return Some(Err(error));
                     }
                 }
                 XmlEvent::Text(text) => {
@@ -201,40 +173,131 @@ impl<R: BufRead> XmlImport<R> {
                         }
                     }
                 }
-                XmlEvent::End(end) => match end.name().as_ref() {
-                    "field" if in_row => {
-                        let Some(name) = field.take() else {
-                            return Some(Err(TransferError::InvalidXml(
-                                "unexpected `</field>`".to_owned(),
-                            )));
-                        };
-                        if field_value.len() > limits.max_field_bytes {
-                            return Some(Err(TransferError::FieldTooLarge {
-                                limit: limits.max_field_bytes,
-                            }));
-                        }
-                        values.insert(name, std::mem::take(&mut field_value));
-                        if values.len() > limits.max_columns {
-                            return Some(Err(TransferError::TooManyColumns(values.len())));
-                        }
-                    }
-                    "row" if in_row => {
-                        self.rows = self.rows.saturating_add(1);
-                        if self.rows > limits.max_rows {
-                            self.finished = true;
-                            return Some(Err(TransferError::TooManyRows));
-                        }
-                        return Some(Ok(std::mem::take(&mut values)));
-                    }
-                    "rows" | "document" => {
+                XmlEvent::End(end) => match handle_end(
+                    end.name().as_ref(),
+                    &mut in_row,
+                    &mut field,
+                    &mut field_value,
+                    &mut values,
+                    &mut self.rows,
+                    &limits,
+                ) {
+                    Ok(RowEndAction::Continue) => {}
+                    Ok(RowEndAction::FinishedDocument) => {
                         self.finished = true;
                         return None;
                     }
-                    _ => {}
+                    Ok(RowEndAction::YieldRow(row)) => return Some(Ok(row)),
+                    Err(error) => {
+                        if matches!(error, TransferError::TooManyRows) {
+                            self.finished = true;
+                        }
+                        return Some(Err(error));
+                    }
                 },
                 _ => {}
             }
         }
+    }
+}
+
+enum RowEndAction {
+    Continue,
+    FinishedDocument,
+    YieldRow(BTreeMap<String, String>),
+}
+
+fn handle_start(
+    start: &BytesStart<'_>,
+    in_row: &mut bool,
+    values: &mut BTreeMap<String, String>,
+    field: &mut Option<String>,
+    field_value: &mut String,
+) -> Result<(), TransferError> {
+    let name = start.name();
+    match name.as_ref() {
+        "rows" | "document" => Ok(()),
+        "row" => {
+            if *in_row {
+                return Err(TransferError::InvalidXml(
+                    "nested <row> elements are not supported".to_owned(),
+                ));
+            }
+            *in_row = true;
+            values.clear();
+            Ok(())
+        }
+        "field" if *in_row => {
+            if field.is_some() {
+                return Err(TransferError::InvalidXml(
+                    "nested <field> elements are not supported".to_owned(),
+                ));
+            }
+            let name = field_name(start)?;
+            if values.contains_key(&name) {
+                return Err(TransferError::DuplicateHeader(name));
+            }
+            *field = Some(name);
+            field_value.clear();
+            Ok(())
+        }
+        other => Err(TransferError::InvalidXml(format!(
+            "unexpected element `<{}>`",
+            other
+        ))),
+    }
+}
+
+fn handle_empty_field(
+    empty: &BytesStart<'_>,
+    in_row: bool,
+    values: &mut BTreeMap<String, String>,
+) -> Result<(), TransferError> {
+    if empty.name().as_ref() == "field" && in_row {
+        let name = field_name(empty)?;
+        if values.insert(name.clone(), String::new()).is_some() {
+            return Err(TransferError::DuplicateHeader(name));
+        }
+    }
+    Ok(())
+}
+
+fn handle_end(
+    name: &str,
+    in_row: &mut bool,
+    field: &mut Option<String>,
+    field_value: &mut String,
+    values: &mut BTreeMap<String, String>,
+    rows: &mut usize,
+    limits: &TransferLimits,
+) -> Result<RowEndAction, TransferError> {
+    match name {
+        "field" if *in_row => {
+            let Some(name) = field.take() else {
+                return Err(TransferError::InvalidXml(
+                    "unexpected `</field>`".to_owned(),
+                ));
+            };
+            if field_value.len() > limits.max_field_bytes {
+                return Err(TransferError::FieldTooLarge {
+                    limit: limits.max_field_bytes,
+                });
+            }
+            values.insert(name, std::mem::take(field_value));
+            if values.len() > limits.max_columns {
+                return Err(TransferError::TooManyColumns(values.len()));
+            }
+            Ok(RowEndAction::Continue)
+        }
+        "row" if *in_row => {
+            *rows = rows.saturating_add(1);
+            if *rows > limits.max_rows {
+                return Err(TransferError::TooManyRows);
+            }
+            Ok(RowEndAction::YieldRow(std::mem::take(values)))
+        }
+        "rows" | "document" => Ok(RowEndAction::FinishedDocument),
+        _ => Ok(RowEndAction::Continue),
     }
 }
 

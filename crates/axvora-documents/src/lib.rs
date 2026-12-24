@@ -11,6 +11,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
+/// Maximum body blocks on one document.
+pub const MAX_DOCUMENT_BLOCKS: usize = 1_000;
+/// Maximum placeholder values on one document.
+pub const MAX_DOCUMENT_VALUES: usize = 1_000;
+/// Maximum key/value pairs in one [`Block::KeyValue`].
+pub const MAX_KEY_VALUE_PAIRS: usize = 1_000;
+/// Maximum columns in one [`Block::Table`].
+pub const MAX_TABLE_COLUMNS: usize = 64;
+/// Maximum data rows in one [`Block::Table`].
+pub const MAX_TABLE_ROWS: usize = 1_000;
+/// Maximum UTF-8 bytes in one table cell or column header string.
+pub const MAX_TABLE_CELL_BYTES: usize = 8_192;
+
 /// Supported output formats.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutputFormat {
@@ -77,7 +90,8 @@ impl Block {
     /// Builds a table block from explicit columns and rows.
     ///
     /// Each row is rendered as given; callers are responsible for matching the
-    /// column count when a well-formed table is required.
+    /// column count when a well-formed table is required. Size limits are
+    /// enforced by [`Document::validate`] and [`Document::render`].
     pub fn table(columns: Vec<String>, rows: Vec<Vec<String>>) -> Self {
         Self::Table { columns, rows }
     }
@@ -302,9 +316,10 @@ impl Document {
     /// Renders the document. Every value is resolved then escaped for the
     /// target format.
     ///
-    /// Rendering never fails today; unresolved or malformed placeholders are
-    /// left intact rather than replaced. Use [`Document::validate`] before
-    /// rendering to turn a missing value into an error.
+    /// Fails closed when block, value, or table collections exceed the
+    /// documented limits. Unresolved or malformed placeholders are left intact
+    /// rather than replaced. Use [`Document::validate`] before rendering to
+    /// turn a missing value into an error.
     ///
     /// ```
     /// use axvora_documents::{Document, OutputFormat};
@@ -315,6 +330,7 @@ impl Document {
     /// # Ok::<(), axvora_documents::DocumentError>(())
     /// ```
     pub fn render(&self, format: OutputFormat) -> Result<String, DocumentError> {
+        self.check_bounds()?;
         let mut out = String::new();
         let title = resolve(&self.title, &self.values);
         match format {
@@ -361,9 +377,11 @@ impl Document {
         Ok(out)
     }
 
-    /// Fails when a placeholder has no matching value. Call this before
-    /// rendering if missing values must be a hard error.
+    /// Fails when a placeholder has no matching value, or when document
+    /// collections exceed the documented limits. Call this before rendering if
+    /// missing values must be a hard error.
     pub fn validate(&self) -> Result<(), DocumentError> {
+        self.check_bounds()?;
         let check = |text: &str| {
             for name in placeholders(text) {
                 if !self.values.contains_key(&name) {
@@ -396,6 +414,65 @@ impl Document {
         }
         if let Some(footer) = &self.footer {
             check(footer)?;
+        }
+        Ok(())
+    }
+
+    fn check_bounds(&self) -> Result<(), DocumentError> {
+        if self.blocks.len() > MAX_DOCUMENT_BLOCKS {
+            return Err(DocumentError::TooManyBlocks {
+                count: self.blocks.len(),
+                max: MAX_DOCUMENT_BLOCKS,
+            });
+        }
+        if self.values.len() > MAX_DOCUMENT_VALUES {
+            return Err(DocumentError::TooManyValues {
+                count: self.values.len(),
+                max: MAX_DOCUMENT_VALUES,
+            });
+        }
+        for block in &self.blocks {
+            match block {
+                Block::Table { columns, rows } => {
+                    if columns.len() > MAX_TABLE_COLUMNS {
+                        return Err(DocumentError::TooManyTableColumns {
+                            count: columns.len(),
+                            max: MAX_TABLE_COLUMNS,
+                        });
+                    }
+                    if rows.len() > MAX_TABLE_ROWS {
+                        return Err(DocumentError::TooManyTableRows {
+                            count: rows.len(),
+                            max: MAX_TABLE_ROWS,
+                        });
+                    }
+                    for column in columns {
+                        if column.len() > MAX_TABLE_CELL_BYTES {
+                            return Err(DocumentError::TableCellTooLarge {
+                                limit: MAX_TABLE_CELL_BYTES,
+                            });
+                        }
+                    }
+                    for row in rows {
+                        for cell in row {
+                            if cell.len() > MAX_TABLE_CELL_BYTES {
+                                return Err(DocumentError::TableCellTooLarge {
+                                    limit: MAX_TABLE_CELL_BYTES,
+                                });
+                            }
+                        }
+                    }
+                }
+                Block::KeyValue { pairs } => {
+                    if pairs.len() > MAX_KEY_VALUE_PAIRS {
+                        return Err(DocumentError::TooManyKeyValuePairs {
+                            count: pairs.len(),
+                            max: MAX_KEY_VALUE_PAIRS,
+                        });
+                    }
+                }
+                Block::Heading { .. } | Block::Paragraph { .. } => {}
+            }
         }
         Ok(())
     }
@@ -487,6 +564,18 @@ fn escape_markdown(text: &str) -> String {
 pub enum DocumentError {
     #[error("placeholder `{{{0}}}` has no value")]
     MissingValue(String),
+    #[error("document has {count} blocks (max {max})")]
+    TooManyBlocks { count: usize, max: usize },
+    #[error("document has {count} values (max {max})")]
+    TooManyValues { count: usize, max: usize },
+    #[error("key/value block has {count} pairs (max {max})")]
+    TooManyKeyValuePairs { count: usize, max: usize },
+    #[error("table has {count} columns (max {max})")]
+    TooManyTableColumns { count: usize, max: usize },
+    #[error("table has {count} rows (max {max})")]
+    TooManyTableRows { count: usize, max: usize },
+    #[error("a table cell exceeds the {limit} byte limit")]
+    TableCellTooLarge { limit: usize },
 }
 
 /// Converts a JSON object into placeholder values. Nested values are rendered
