@@ -23,6 +23,10 @@ pub mod mailgun;
 #[cfg(feature = "smtp")]
 pub mod smtp;
 
+pub mod retry;
+
+pub use retry::DeliveryRetryPolicy;
+
 /// Delivery channel.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -89,6 +93,32 @@ pub struct Rendered {
     pub subject: Option<String>,
     /// Rendered body.
     pub body: String,
+}
+
+/// Provider-independent attachment metadata and bytes for email delivery.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EmailAttachment {
+    /// Filename presented to the recipient.
+    pub filename: String,
+    /// MIME content type (e.g. `application/pdf`).
+    pub content_type: String,
+    /// Raw attachment bytes.
+    pub bytes: Vec<u8>,
+}
+
+impl EmailAttachment {
+    /// Creates an attachment.
+    pub fn new(
+        filename: impl Into<String>,
+        content_type: impl Into<String>,
+        bytes: Vec<u8>,
+    ) -> Self {
+        Self {
+            filename: filename.into(),
+            content_type: content_type.into(),
+            bytes,
+        }
+    }
 }
 
 /// Templates indexed by channel and id.
@@ -238,6 +268,28 @@ pub trait Transport: Send + Sync {
         rendered: &Rendered,
         tenant: Option<&str>,
     ) -> Result<(), NotificationError>;
+
+    /// Delivers one rendered email with optional attachments.
+    ///
+    /// Default implementation delegates to [`Transport::deliver`] when there are
+    /// no attachments and returns a structured delivery error when attachments are
+    /// requested but not supported by the transport.
+    async fn deliver_email(
+        &self,
+        channel: Channel,
+        recipient: &str,
+        rendered: &Rendered,
+        tenant: Option<&str>,
+        attachments: &[EmailAttachment],
+    ) -> Result<(), NotificationError> {
+        if attachments.is_empty() {
+            return self.deliver(channel, recipient, rendered, tenant).await;
+        }
+        Err(NotificationError::delivery_message(
+            "deliver email attachments",
+            "attachments are not supported by this transport".to_owned(),
+        ))
+    }
 }
 
 /// Resolves templates and delivers them across channels.
@@ -262,6 +314,15 @@ impl<T: Transport> NotificationRouter<T> {
         &self,
         notification: &Notification,
         preferences: &RecipientPreferences,
+    ) -> Result<Vec<DeliveryReceipt>, NotificationError> {
+        self.dispatch_inner(notification, preferences, None).await
+    }
+
+    async fn dispatch_inner(
+        &self,
+        notification: &Notification,
+        preferences: &RecipientPreferences,
+        policy: Option<&DeliveryRetryPolicy>,
     ) -> Result<Vec<DeliveryReceipt>, NotificationError> {
         let available = self.catalog.channels_for(&notification.template);
         if available.is_empty() {
@@ -295,14 +356,14 @@ impl<T: Transport> NotificationRouter<T> {
                 continue;
             };
             let rendered = template.render(&notification.variables)?;
-            self.transport
-                .deliver(
-                    channel,
-                    &notification.recipient,
-                    &rendered,
-                    notification.tenant.as_deref(),
-                )
-                .await?;
+            self.deliver_with_retry(
+                channel,
+                &notification.recipient,
+                &rendered,
+                notification.tenant.as_deref(),
+                policy,
+            )
+            .await?;
             receipts.push(DeliveryReceipt {
                 notification_id: notification.id,
                 channel,
@@ -333,6 +394,8 @@ pub struct MemoryDelivery {
     pub body: String,
     /// Tenant scope, when set on the notification.
     pub tenant: Option<String>,
+    /// Attachments captured for email delivery.
+    pub attachments: Vec<EmailAttachment>,
 }
 
 impl MemoryTransport {
@@ -372,6 +435,18 @@ impl Transport for MemoryTransport {
         rendered: &Rendered,
         tenant: Option<&str>,
     ) -> Result<(), NotificationError> {
+        self.deliver_email(channel, recipient, rendered, tenant, &[])
+            .await
+    }
+
+    async fn deliver_email(
+        &self,
+        channel: Channel,
+        recipient: &str,
+        rendered: &Rendered,
+        tenant: Option<&str>,
+        attachments: &[EmailAttachment],
+    ) -> Result<(), NotificationError> {
         let mut delivered = self.delivered.write().map_err(|_| {
             NotificationError::storage_message(
                 "lock notification transport",
@@ -384,6 +459,7 @@ impl Transport for MemoryTransport {
             subject: rendered.subject.clone(),
             body: rendered.body.clone(),
             tenant: tenant.map(str::to_owned),
+            attachments: attachments.to_vec(),
         });
         Ok(())
     }
@@ -450,11 +526,12 @@ pub enum NotificationError {
     UnsupportedChannel(Channel),
     #[error("plaintext SMTP is refused for `{0}` without an explicit loopback opt-in")]
     InsecureSmtp(String),
+    #[error("invalid delivery retry policy: {0}")]
+    InvalidRetryPolicy(String),
 }
 
 impl NotificationError {
     /// Wraps a delivery failure, preserving its cause.
-    #[cfg(any(feature = "smtp", feature = "mailgun"))]
     pub(crate) fn delivery<E>(source: E, operation: &'static str) -> Self
     where
         E: std::error::Error + Send + Sync + 'static,
@@ -467,7 +544,6 @@ impl NotificationError {
 
     /// Delivery failure without a cause error (for example a locally
     /// detected protocol violation with bounded, locally generated text).
-    #[cfg(any(feature = "smtp", feature = "mailgun"))]
     pub(crate) fn delivery_message(operation: &'static str, message: String) -> Self {
         Self::delivery(
             std::io::Error::new(std::io::ErrorKind::InvalidData, message),
@@ -484,6 +560,56 @@ impl NotificationError {
                 std::io::ErrorKind::InvalidData,
                 message,
             )),
+        }
+    }
+
+    /// Whether the failure may be retried by
+    /// [`NotificationRouter::dispatch_with_retry`].
+    ///
+    /// Only [`NotificationError::Delivery`] failures whose cause chain
+    /// contains an [`std::io::Error`] with a transient kind
+    /// ([`std::io::ErrorKind::TimedOut`], [`std::io::ErrorKind::ConnectionReset`],
+    /// [`std::io::ErrorKind::ConnectionAborted`],
+    /// [`std::io::ErrorKind::BrokenPipe`], [`std::io::ErrorKind::UnexpectedEof`],
+    /// [`std::io::ErrorKind::Interrupted`], or
+    /// [`std::io::ErrorKind::NotConnected`]) are retryable. All other variants,
+    /// including storage failures and every delivery failure with a different
+    /// or unknown cause, are permanent. The classification is deliberately
+    /// conservative: when the transient nature of a failure is uncertain it
+    /// is treated as permanent so a retry cannot duplicate or mask a
+    /// provider-side rejection.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Delivery { source, .. } => io_source_is_retryable(source),
+            _ => false,
+        }
+    }
+}
+
+/// Walks `source` and its [`std::error::Error::source`] chain for an
+/// [`std::io::Error`] whose kind is one of the transient kinds listed on
+/// [`NotificationError::is_retryable`]. Wrappers such as provider errors
+/// that embed an `io::Error` in their chain are classified by the embedded
+/// error, never by their own message text.
+#[allow(clippy::borrowed_box)]
+fn io_source_is_retryable(source: &Box<dyn std::error::Error + Send + Sync>) -> bool {
+    let mut current: &(dyn std::error::Error + 'static) = source.as_ref();
+    loop {
+        if let Some(io_error) = current.downcast_ref::<std::io::Error>() {
+            return matches!(
+                io_error.kind(),
+                std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::Interrupted
+                    | std::io::ErrorKind::NotConnected
+            );
+        }
+        match current.source() {
+            Some(cause) => current = cause,
+            None => return false,
         }
     }
 }

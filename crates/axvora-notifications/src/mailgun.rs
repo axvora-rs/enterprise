@@ -120,6 +120,18 @@ impl Transport for MailgunTransport {
         rendered: &Rendered,
         tenant: Option<&str>,
     ) -> Result<(), NotificationError> {
+        self.deliver_email(channel, recipient, rendered, tenant, &[])
+            .await
+    }
+
+    async fn deliver_email(
+        &self,
+        channel: Channel,
+        recipient: &str,
+        rendered: &Rendered,
+        tenant: Option<&str>,
+        attachments: &[crate::EmailAttachment],
+    ) -> Result<(), NotificationError> {
         if channel != Channel::Email {
             return Err(NotificationError::UnsupportedChannel(channel));
         }
@@ -136,26 +148,57 @@ impl Transport for MailgunTransport {
             self.config.base_url.trim_end_matches('/'),
             self.config.domain
         );
-        let mut form: Vec<(&str, &str)> = vec![
-            ("from", self.config.from.as_str()),
-            ("to", recipient),
-            ("text", rendered.body.as_str()),
-        ];
-        if let Some(subject) = rendered.subject.as_deref() {
-            form.push(("subject", subject));
-        }
-        if let Some(tenant) = tenant {
-            form.push(("v:tenant", tenant));
-        }
 
-        let response = self
-            .client
-            .post(endpoint)
-            .basic_auth("api", Some(self.config.api_key.as_str()))
-            .form(&form)
-            .send()
-            .await
-            .map_err(|source| NotificationError::delivery(source, "send Mailgun message"))?;
+        let response = if attachments.is_empty() {
+            let mut form: Vec<(&str, &str)> = vec![
+                ("from", self.config.from.as_str()),
+                ("to", recipient),
+                ("text", rendered.body.as_str()),
+            ];
+            if let Some(subject) = rendered.subject.as_deref() {
+                form.push(("subject", subject));
+            }
+            if let Some(tenant) = tenant {
+                form.push(("v:tenant", tenant));
+            }
+            self.client
+                .post(endpoint)
+                .basic_auth("api", Some(self.config.api_key.as_str()))
+                .form(&form)
+                .send()
+                .await
+        } else {
+            let mut form = reqwest::multipart::Form::new()
+                .text("from", self.config.from.clone())
+                .text("to", recipient.to_owned())
+                .text("text", rendered.body.clone());
+            if let Some(subject) = rendered.subject.as_deref() {
+                form = form.text("subject", subject.to_owned());
+            }
+            if let Some(tenant) = tenant {
+                form = form.text("v:tenant", tenant.to_owned());
+            }
+            for a in attachments {
+                let part = reqwest::multipart::Part::bytes(a.bytes.clone())
+                    .file_name(a.filename.clone())
+                    .mime_str(&a.content_type)
+                    .map_err(|e| {
+                        NotificationError::delivery(
+                            std::io::Error::other(e.to_string()),
+                            "build Mailgun attachment",
+                        )
+                    })?;
+                form = form.part("attachment", part);
+            }
+            self.client
+                .post(endpoint)
+                .basic_auth("api", Some(self.config.api_key.as_str()))
+                .multipart(form)
+                .send()
+                .await
+        }
+        .map_err(|source| NotificationError::delivery(source, "send Mailgun message"))?;
+
         let status = response.status();
         if !status.is_success() {
             // Only the bounded status code is reported: a Mailgun error body
@@ -335,6 +378,46 @@ mod tests {
         assert!(request.contains("subject=Reset+code"));
         assert!(request.contains("text=Use+code+1234"));
         assert!(request.contains("v%3Atenant=acme"));
+    }
+
+    #[tokio::test]
+    async fn posts_multipart_with_attachment() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let captured = Arc::new(Mutex::new(String::new()));
+        let address = mock_server(listener, Arc::clone(&captured), 200).await;
+        let transport = MailgunTransport::new(
+            MailgunConfig::new("mg.example.test", "synthetic-key", "noreply@example.test")
+                .with_base_url(format!("http://{address}"))
+                .with_insecure_loopback(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+
+        transport
+            .deliver_email(
+                Channel::Email,
+                "alice@example.test",
+                &rendered(),
+                Some("acme"),
+                &[crate::EmailAttachment::new(
+                    "report.pdf",
+                    "application/pdf",
+                    b"%PDF-1.4".to_vec(),
+                )],
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+
+        let request = captured
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .to_lowercase();
+        assert!(request.contains("content-type: multipart/form-data"));
+        assert!(request.contains("name=\"attachment\""));
+        assert!(request.contains("filename=\"report.pdf\""));
+        assert!(request.contains("application/pdf"));
     }
 
     #[tokio::test]
