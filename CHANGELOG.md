@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-26
+
+Engineering quality & release checkpoint. Patch-line candidate on top of published `0.2.2`.
+
+### Fixed
+
+- Notifications SMTP delivery now uses the async `lettre` transport instead
+  of blocking I/O in async execution, with bounded retry/backoff. Mailgun
+  attachments are sent as multipart.
+
+### Known limitations
+
+- `cargo semver-checks` vs published `0.2.2` flags `axvora-notifications`
+  changes (`SmtpConfig` fields, `MemoryDelivery.attachments`,
+  `NotificationError::InvalidRetryPolicy`, removed `smtp::build_message`,
+  `SmtpTransport` auto-traits). Recorded in the Session 7 ledger;
+  publication requires a maintainer SemVer decision.
+
 ## [0.2.2] - 2026-12-24
 
 Foundation Consolidation & Developer Adoption. Enterprise capability packages version alignment.
